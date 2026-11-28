@@ -1,15 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-
-  onMount(() => {
-    const s = document.createElement('script');
-    s.src = '/quran/viewer.js';
-    document.body.appendChild(s);
-  });
 </script>
 
 <svelte:head>
   <title>المصحف (رواية ورش)</title>
+  <script src="/quran/viewer.js"></script>
   <style>
     @font-face {
       font-family: arab;

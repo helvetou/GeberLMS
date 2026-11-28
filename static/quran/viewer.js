@@ -490,4 +490,11 @@ async function main() {
   applyState(getState());
 }
 
-main();
+if (!window.__mushafInit) {
+  window.__mushafInit = true;
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => main());
+  } else {
+    main();
+  }
+}

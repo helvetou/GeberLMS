@@ -107,27 +107,30 @@ export function renderTafseerHtmlFromMarkdown(existingHtml: string, markdown: st
   );
 }
 
-/** Markdown d'édition : lit le markdown R2, sinon le dérive de l'HTML courant. */
+/** Markdown d'édition : dérivé du HTML courant (la version affichée est la
+  * source de vérité), sinon du markdown R2, sinon vide. Évite qu'un ancien
+  * markdown admin périmé n'écrase le HTML généré. */
 export async function getQuranTafseerMarkdown(
   r2: R2Bucket | undefined,
   surah: SurahRow,
   surahNo: number,
 ): Promise<string> {
-  const md = await getQuranTafseer(r2, surah);
-  if (md != null) return md;
   const html = await getQuranTafseerHtml(r2, surahNo);
-  if (!html) return '';
-  const m = html.match(/<section class="tafseer">([\s\S]*?)<\/section>/);
-  const content = m?.[1];
-  if (!content) return '';
-  return unescapeHtml(
-    content
-      .replaceAll('<p class="t">', '')
-      .replaceAll('</p>', '\n\n')
-      .replaceAll('<span class="note">', '')
-      .replaceAll('</span>', '')
-      .trim(),
-  );
+  if (html) {
+    const m = html.match(/<section class="tafseer">([\s\S]*?)<\/section>/);
+    const content = m?.[1];
+    if (content) {
+      return unescapeHtml(
+        content
+          .replaceAll('<p class="t">', '')
+          .replaceAll('</p>', '\n\n')
+          .replaceAll('<span class="note">', '')
+          .replaceAll('</span>', '')
+          .trim(),
+      );
+    }
+  }
+  return (await getQuranTafseer(r2, surah)) ?? '';
 }
 
 /** Écrit la version HTML dans R2 (`quran/tafseer/<n>.html`). */

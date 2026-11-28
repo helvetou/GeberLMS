@@ -7,15 +7,19 @@ notes de bas de page inline en gris) sous deux formats :
 
 Sources :
   - quran_hafs_alignedwithTafseer.json  → versets Hafs (par sourate/ayah)
-  - vol4MTN.rtf                          → texte du tafseer (explication + notes)
+  - volNMTN.rtf/.txt                    → texte du tafseer (explication + notes)
+    vol4 = sourates 36→114, vol3 = 18→35, vol2 = 6→17, vol1 = 1→5
 
 Usage :
-  python3 scripts/generate-tafsir.py [--surah 114] [--out output/tafsir]
+  python3 scripts/generate-tafsir.py --volume 3 --list
+  python3 scripts/generate-tafsir.py --volume 3 --surah 114 --out output/tafsir
+  python3 scripts/generate-tafsir.py --volume 3 --all --upload --remote
 
 Le Google Doc généré depuis le .docx est la source de vérité : corriger le
 Google Doc, puis relancer ce script (ou ré-exporter) pour régénérer l'HTML.
 """
 import argparse
+import difflib
 import json
 import re
 from pathlib import Path
@@ -63,6 +67,8 @@ def normalize_verse(s: str) -> str:
             continue  # hamza (isolée ou sur siège ya/waw)
         elif c in 'ۥۦ':
             continue  # petit waw/ya
+        elif c in '،؛':
+            continue  # ponctuation arabe mid-verset (OCR) — absente du JSON Hafs
         else:
             out.append(c)
     return ''.join(out).replace(' ', '')
@@ -81,8 +87,12 @@ def is_page_number(line: str) -> bool:
     return bool(re.fullmatch(r'\d+', t)) or bool(re.fullmatch(r'\d+[.]\d+[٠-٩۰-۹]?', t))
 
 def is_basmala(line: str) -> bool:
-    t = line.strip()
-    return 'بسم الله' in t or 'سم الله' in t
+    """True si la ligne est la basmala seule (« بسم الله الرحمن الرحيم »,
+    éventuellement diacritée ou suivie d'un marqueur). Évite de confondre une
+    mention « باسم الله » dans le texte d'explication avec la basmala."""
+    import unicodedata
+    t = ''.join(c for c in line.strip() if unicodedata.category(c) != 'Mn').replace(' ', '')
+    return t.startswith('بسماللهالرحمنالرحيم') and len(t) <= 22
 
 
 def header_probe(line: str) -> str:
@@ -102,87 +112,218 @@ PAGE_NOISE_FRAGMENTS = frozenset({
 
 def is_page_noise(line: str) -> bool:
     """Décor de page : fragments de « صلى الله عليه وسلم » (lettres persanes/
-    ourdoues non arabes ے/ی) ou débris isolés de bas de page."""
+    ourdoues non arabes ے/ی), débris isolés, ou lignes sans aucune lettre arabe
+    (symboles, chiffres latins, fragments de note comme « (142 »)."""
     t = line.strip()
+    if not t:
+        return True
     if any(c in t for c in 'ےی'):  # U+06D2 / U+06CC — OCR de « صلى »
         return True
     if t in PAGE_NOISE_FRAGMENTS:
         return True
+    if not re.search(r'[\u0621-\u064A]', t):
+        return True  # aucune lettre arabe → bruit (symbole, chiffre, fragment)
     return False
 
 
-# ─── Extraction des sourates depuis le RTF ────────────────────────────────
-def find_surah_starts(rtf_text: str) -> list[tuple[int, int]]:
-    """Retourne [(index_ligne, numéro_sourate)] pour les sourates 36..114 du RTF.
+def normalize_surah_name(s: str) -> str:
+    """Normalisation pour valider le nom d'une sourate : comme normalize_verse,
+    mais en unifiant aussi و/ي (tolère les écarts de casse grammaticale du type
+    المنافقون / المنافقين dans l'OCR)."""
+    return normalize_verse(s).replace('و', 'ي')
 
-    Le RTF contient les sourates 36 (يس) à 114 (الناس), en ordre. Le repère
-    fiable de début de sourate est la ligne « سورة <nom> » (nom seul, sans
-    plage de versets). Les en-têtes « سورة <nom> X-Y » (plage de versets) sont
-    des en-têtes de page, pas des débuts de sourate.
+
+# ─── Extraction des sourates depuis le RTF/TXT ────────────────────────────
+# Qualificatifs pouvant suivre le nom d'une sourate dans un en-tête de début.
+SURAH_QUALIFIERS = (
+    'عليه الصلاة والسلام',
+    'عليه السلام',
+    'عليها السلام',
+    'مكية',
+    'مدنية',
+)
+
+
+def strip_honorific(s: str) -> str:
+    """Retire l'honorifique ﷺ (U+FDFA) et le marqueur OCR « (n) » final."""
+    t = s.replace('\ufdfa', '').strip()
+    t = re.sub(r'\([^)]*\)$', '', t).strip()
+    return t
+
+
+def surah_name_part(rest: str) -> str | None:
+    """Retourne le nom nu de la sourate si la ligne (après « سورة ») ressemble à
+    un en-tête de début de sourate : nom + qualificatif optionnel, sans chiffre.
+    Retourne None sinon (en-tête de page, citation de verset, bruit)."""
+    t = strip_honorific(rest)
+    if not t:
+        return None
+    # retire un qualificatif final (« مكية », « عليه السلام »…)
+    for q in sorted(SURAH_QUALIFIERS, key=len, reverse=True):
+        if t.endswith(q):
+            t = t[: -len(q)].strip()
+            break
+    if not t:
+        return None
+    if re.search(r'[0-9٠-٩۰-۹]', t):
+        return None  # en-tête de page « سورة X ١-٥ »
+    if any(c in t for c in '،]'):
+        return None  # citation de verset dans le texte
+    if 'فقال' in t:
+        return None  # faux positif
+    if re.search(r'[-–—]', t):
+        return None  # en-tête de page tronqué « سورة هود - »
+    if 1 <= len(t.split()) <= 2:
+        return t
+    return None
+
+
+def is_page_header_line(t: str) -> bool:
+    """En-tête de page de sourate : « سورة X ١-٥ », « سورة الفاتحة 1 », « سورة هود - »."""
+    if not t.startswith('سورة '):
+        return False
+    rest = strip_honorific(t[len('سورة '):])  # retire ﷺ (ex. « سورة محمد ﷺ 9-13 »)
+    return bool(re.match(r'^\S+\s*[0-9٠-٩۰-۹]', rest) or re.fullmatch(r'\S+\s*[-–—]\s*', rest))
+
+
+def is_volume_header(t: str) -> bool:
+    """En-tête de volume/juz : « المجلد الثاني », « الجلد الثاني », « الجزء الثاني ».
+    Insensible aux diacritiques (« الجَلد »)."""
+    import unicodedata
+    t_norm = ''.join(c for c in t if unicodedata.category(c) != 'Mn')
+    return bool(re.match(r'^(ال?م?جلد|الجزء)\s+\S+\s*$', t_norm))
+
+
+def find_end_index(lines: list[str]) -> int:
+    """Première ligne marquant la fin du contenu : « تم الجزء » ou l'index."""
+    for i, l in enumerate(lines):
+        if 'تم الجزء' in l or 'الفهرس العام' in l:
+            return i
+    return len(lines)
+
+
+def find_surah_starts(rtf_text: str, start_surah: int, end_surah: int,
+                      names_by_no: dict[int, str] | None = None) -> list[tuple[int, int]]:
+    """Retourne [(index_ligne, numéro_sourate)] pour les sourates start_surah..end_surah.
+
+    Les en-têtes de page « سورة <nom> X-Y » (plage de versets) et les citations
+    de verset sont écartés. Cas particulier : la sourate 1 (Al-Fâtiha) démarre
+    sur une ligne « سورة الفاتحة <chiffre> » dans le vol1.
     """
     lines = rtf_text.splitlines()
-    idx_index = next((i for i, l in enumerate(lines) if 'الفهرس العام' in l), len(lines))
-    starts = []
-    for i in range(idx_index):
-        l = lines[i].strip()
+    end_idx = find_end_index(lines)
+    expected = end_surah - start_surah + 1
+    candidates: list[tuple[int, str]] = []
+
+    if start_surah == 1:
+        # Al-Fâtiha : le premier « سورة الفاتحة … » (même avec chiffre de page).
+        i = next((k for k in range(end_idx)
+                  if lines[k].strip().startswith('سورة الفاتحة')), None)
+        if i is None:
+            raise SystemExit("Sourate 1 (الفاتحة) introuvable dans le volume.")
+        candidates.append((i, 'الفاتحة'))
+        scan_from = i + 1
+    else:
+        scan_from = 0
+
+    for k in range(scan_from, end_idx):
+        l = lines[k].strip()
         if not l.startswith('سورة '):
             continue
-        rest = l[len('سورة '):].strip()
-        rest = re.sub(r'\([^)]*\)$', '', rest).strip()  # bruit OCR « (۱) »
-        if re.search(r'[0-9٠-٩۰-۹]', rest):
-            continue  # en-tête de page « سورة X ١-٥ »
-        if any(c in rest for c in '،]'):
-            continue  # faux positif (référence de verset dans le texte)
-        if 'فقال' in rest:
-            continue  # faux positif
-        if not rest:
+        name = surah_name_part(l[len('سورة '):])
+        if name is None:
             continue
-        starts.append((i, rest))
-    # Dédupliquer les doublons OCR consécutifs (ex. « سورة الممتحنة » x2)
-    dedup = []
-    for i, name in starts:
+        candidates.append((k, name))
+
+    # Dédupliquer les doublons OCR consécutifs (ex. « سورة الممتحنة » x2).
+    dedup: list[tuple[int, str]] = []
+    for i, name in candidates:
         if dedup and dedup[-1][1] == name:
             continue
         dedup.append((i, name))
-    expected = 114 - 36 + 1  # 79 sourates
+
     if len(dedup) != expected:
         raise SystemExit(
-            f"Attendu {expected} sourates (36..114), trouvé {len(dedup)}. "
-            f"Vérifier les en-têtes du RTF."
+            f"Attendu {expected} sourates ({start_surah}..{end_surah}), "
+            f"trouvé {len(dedup)}. Vérifier les en-têtes du volume."
         )
-    return [(i, 36 + idx) for idx, (i, _) in enumerate(dedup)]
+
+    if names_by_no:
+        for (i, name), no in zip(dedup, range(start_surah, end_surah + 1)):
+            if normalize_surah_name(name) != normalize_surah_name(names_by_no[no]):
+                raise SystemExit(
+                    f"Sourate {no}: nom détecté « {name} » ≠ attendu "
+                    f"« {names_by_no[no]} » (ligne {i + 1})."
+                )
+    return [(i, start_surah + idx) for idx, (i, _) in enumerate(dedup)]
 
 
-def extract_blocks(rtf_text: str) -> dict[int, list[str]]:
-    """Retourne {numéro_sourate: lignes_du_bloc} pour les sourates 36..114."""
+def extract_blocks(rtf_text: str, start_surah: int, end_surah: int) -> dict[int, list[str]]:
+    """Retourne {numéro_sourate: lignes_du_bloc} pour les sourates start_surah..end_surah."""
     lines = rtf_text.splitlines()
-    idx_index = next((i for i, l in enumerate(lines) if 'الفهرس العام' in l), len(lines))
-    starts = find_surah_starts(rtf_text)
+    end_idx = find_end_index(lines)
+    starts = find_surah_starts(rtf_text, start_surah, end_surah)
     blocks = {}
     for k, (line_idx, surah_no) in enumerate(starts):
-        end = starts[k + 1][0] if k + 1 < len(starts) else idx_index
+        end = starts[k + 1][0] if k + 1 < len(starts) else end_idx
         blocks[surah_no] = lines[line_idx:end]
     return blocks
 
 
 # ─── Parsing du bloc en (explication, notes) ───────────────────────────────
-def _strip_verse_block(body: list[str], verse_concat: str) -> list[str]:
+# Similarité minimale (fraction de caractères en commun, dans l'ordre) pour
+# reconnaître une ligne comme du texte de verset Hafs malgré les erreurs d'OCR.
+VERSE_MATCH_THRESHOLD = 0.85
+# Porte de tri-grammes (rapide) : en dessous, la ligne n'est sûrement pas du verset.
+VERSE_TRIGRAM_GATE = 0.25
+
+
+def _trigrams(s: str) -> set[str]:
+    if len(s) < 3:
+        return {s} if s else set()
+    return {s[i:i + 3] for i in range(len(s) - 2)}
+
+
+def _verse_matcher(verse_concat: str) -> tuple[str, set[str]]:
+    """État de matching de verset : (concaténation Hafs normalisée, tri-grammes)."""
+    return (verse_concat, _trigrams(verse_concat))
+
+
+def _verse_contains(candidate: str, matcher: tuple[str, set[str]],
+                    threshold: float = VERSE_MATCH_THRESHOLD) -> bool:
+    """True si `candidate` (normalisé) est « presque » une sous-séquence du texte
+    Hafs concaténé — tolère les substitutions/insertions/suppressions d'OCR qui
+    casseraient l'égalité stricte (ex. افترنه vs افتراه, ضحتها vs ضحاها)."""
+    if not candidate:
+        return False
+    verse_concat, verse_tri = matcher
+    if candidate in verse_concat:
+        return True  # chemin rapide exact
+    ct = _trigrams(candidate)
+    if ct and (len(ct & verse_tri) / len(ct)) < VERSE_TRIGRAM_GATE:
+        return False  # porte rapide : trop peu de tri-grammes communs
+    sm = difflib.SequenceMatcher(None, candidate, verse_concat, autojunk=False)
+    matched = sum(b.size for b in sm.get_matching_blocks())
+    return (matched / len(candidate)) >= threshold
+
+
+def _strip_verse_block(body: list[str], matcher: tuple[str, set[str]]) -> list[str]:
     """Retire le bloc de verset en tête du corps (concaténation des ayat de la
-    page, éventuellement coupée sur plusieurs lignes), en le comparant au texte
-    Hafs complet normalisé. S'arrête à la première ligne qui n'est plus du verset."""
-    acc = ''
+    page, éventuellement coupée sur plusieurs lignes). Contexte garanti (début de
+    page), donc matching tolérant aux erreurs d'OCR (seuil bas)."""
     matched = 0
     for line in body:
-        candidate = acc + normalize_verse(line)
-        if candidate in verse_concat:
-            acc = candidate
+        n = normalize_verse(line)
+        if not n:
+            break  # ligne sans lettres arabes → pas un verset
+        if _verse_contains(n, matcher, threshold=0.78):
             matched += 1
         else:
             break
     return body[matched:]
 
 
-def _split_on_middle_verse(body: list[str], verse_concat: str) -> list[list[str]]:
+def _split_on_middle_verse(body: list[str], matcher: tuple[str, set[str]]) -> list[list[str]]:
     """Découpe le corps (déjà privé de son bloc de verset de tête) en pages sur
     les blocs de verset de ≥ 2 lignes consécutives — ils signalent une page
     fusionnée dont l'en-tête a été perdu par l'OCR. Les lignes de verset sont
@@ -190,12 +331,21 @@ def _split_on_middle_verse(body: list[str], verse_concat: str) -> list[list[str]
     pages: list[list[str]] = []
     current: list[str] = []
     verse_buf: list[str] = []
-    acc = ''
     for line in body:
-        candidate = acc + normalize_verse(line)
-        if candidate in verse_concat:
+        n = normalize_verse(line)
+        if not n:
+            # ligne sans lettres arabes (ponctuation/bruit) : pas un verset
+            if len(verse_buf) >= 2:
+                if current:
+                    pages.append(current)
+                    current = []
+            else:
+                current.extend(verse_buf)
+            verse_buf = []
+            current.append(line)
+            continue
+        if n in matcher[0]:
             verse_buf.append(line)
-            acc = candidate
         else:
             if len(verse_buf) >= 2:
                 if current:
@@ -204,7 +354,6 @@ def _split_on_middle_verse(body: list[str], verse_concat: str) -> list[list[str]
             else:
                 current.extend(verse_buf)
             verse_buf = []
-            acc = ''
             current.append(line)
     if len(verse_buf) >= 2:
         if current:
@@ -219,6 +368,22 @@ def _split_on_middle_verse(body: list[str], verse_concat: str) -> list[list[str]
 
 # Marqueur de numéro d'ayah en tête de ligne (explication) : « ۱۳ - », « 16 - », « -١- »
 VERSE_MARKER = re.compile(r'^-?\s*[0-9٠-٩۰-۹]{1,3}\s*[-–—]')
+
+# Lettres uniques qui sont en réalité des chiffres mal lus par l'OCR (numéro de verset).
+GARBLED_DIGIT_MAP = {'ه': '5', 'V': '5', 'v': '5'}
+
+
+def _is_isolated_marker(t: str) -> bool:
+    """Ligne = numéro de verset isolé (chiffre seul, ou lettre unique issue d'un
+    chiffre mal lu par l'OCR : ه=٥, V=٥, ج/و)."""
+    t = t.strip()
+    if not t:
+        return False
+    if re.fullmatch(r'-?\s*[0-9٠-٩۰-۹]{1,3}', norm_digits(t)):
+        return True
+    if re.fullmatch(r'[هوججVv]', t):
+        return True
+    return False
 
 
 def _parse_notes(notes_block: list[str]) -> dict[str, str]:
@@ -239,13 +404,27 @@ def _parse_notes(notes_block: list[str]) -> dict[str, str]:
 
 
 def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str]) -> None:
+    """Émet les paragraphes d'explication : notes résolues inline, et lignes
+    jointes en paragraphes compacts (une nouvelle ligne seulement au début d'un
+    nouveau verset)."""
+    cur: str | None = None
     for para in explanation:
         out = norm_digits(para)
         def repl(m):
             k = m.group(1)
             return f'({notes[k]})' if k in notes else m.group(0)
-        out = INLINE_NOTE.sub(repl, out)
-        output_lines.append(out)
+        out = INLINE_NOTE.sub(repl, out).strip()
+        if not out:
+            continue
+        # début de verset : « N - », « N- », « -N », ou « - texte » (numéro perdu)
+        if VERSE_MARKER.match(out) or re.match(r'^[-–—]\s', out):
+            if cur:
+                output_lines.append(cur)
+            cur = out
+        else:
+            cur = out if cur is None else cur + ' ' + out
+    if cur:
+        output_lines.append(cur)
 
 
 def _resolve_page(page: list[str], output_lines: list[str]) -> None:
@@ -280,19 +459,75 @@ def _resolve_page(page: list[str], output_lines: list[str]) -> None:
         _resolve_page(notes_block[first_marker:], output_lines)
 
 
+def _filter_page_body(page: list[str]) -> list[str]:
+    """Filtre une page (liste de lignes brutes) en corps d'explication : écarte
+    lignes vides, en-têtes, basmala, numéros de page, marqueurs isolés et bruit OCR.
+    Re-attache aussi un numéro de verset isolé (« ه »=٥, « ١٤ ») à la ligne
+    « - texte » qui le suit."""
+    first_basmala = next((i for i, l in enumerate(page) if is_basmala(l.strip())), None)
+    body: list[str] = []
+    i = 0
+    n = len(page)
+    while i < n:
+        t = page[i].strip()
+        if not t:
+            i += 1
+            continue
+        # numéro de verset isolé suivi de « - texte » → re-attacher « N - texte »
+        if _is_isolated_marker(t):
+            j = i + 1
+            while j < n and not page[j].strip():
+                j += 1
+            if j < n and page[j].strip().startswith('- '):
+                marker = GARBLED_DIGIT_MAP.get(t, norm_digits(t))
+                rest = page[j].strip()[2:].strip()
+                if rest:
+                    body.append(f'{marker} - {rest}')
+                i = j + 1
+                continue
+            i += 1
+            continue  # numéro de page / marqueur isolé sans suite → ignorer
+        if is_page_number(t) or is_volume_header(t) or is_basmala(t):
+            i += 1
+            continue
+        if is_page_header_line(t):
+            i += 1
+            continue  # en-tête de page « سورة X ١-٥ » / « سورة هود - »
+        if t.startswith('سورة ') and surah_name_part(t[len('سورة '):]) is not None:
+            i += 1
+            continue  # en-tête de début de sourate (« سورة X مكية », …)
+        if re.fullmatch(r'-?\s*[0-9٠-٩۰-۹]+', norm_digits(t)):
+            i += 1
+            continue  # numéro d'ayah isolé « -٣ » / « ٤ »
+        if re.fullmatch(r'\([0-9٠-٩۰-۹]+\)', norm_digits(t)):
+            i += 1
+            continue  # renvoi de note isolé « (۱) » (OCR) — pas une définition
+        if is_page_noise(t):
+            i += 1
+            continue  # décor de page (fragments « صلى », juz, bas de page)
+        # méta de la sourate (nom alternatif, type, nombre d'ayat) : avant la basmala
+        if first_basmala is not None and i < first_basmala:
+            i += 1
+            continue
+        body.append(t)
+        i += 1
+    return body
+
+
 def parse_block(block: list[str], verses: list[str]) -> list[str]:
     """
-    Découpe le bloc en sections (pages). Retourne les paragraphes d'explication
-    (notes de bas de page résolues inline) ; le texte de verset du RTF (doublon
-    des versets Hafs) est ignoré.
+    Découpe le bloc en pages (en-têtes de page, blocs de verset).
+    Retourne les paragraphes d'explication (notes de bas de page résolues
+    inline) ; le texte de verset du RTF (doublon des versets Hafs) est ignoré.
     """
     verse_concat = ''.join(normalize_verse(v) for v in verses)
+    matcher = _verse_matcher(verse_concat)
 
-    # Découpe en sections sur les en-têtes « سورة <nom> X-Y »
+    # Découpe en sections sur les en-têtes de page « سورة <nom> X-Y »
     sections: list[list[str]] = []
     current: list[str] = []
     for line in block:
-        if re.search(r'^سورة\s+\S+\s*\d', header_probe(line)) and len(current) > 0:
+        if is_page_header_line(header_probe(line)) and len(current) > 0:
             sections.append(current)
             current = []
         current.append(line)
@@ -302,37 +537,11 @@ def parse_block(block: list[str], verses: list[str]) -> list[str]:
     output_lines: list[str] = []
 
     for section in sections:
-        # Première basmala : sépare la méta de sourate (avant) du verset et de
-        # l'explication (après). Les pages de continuation n'ont pas de basmala.
-        first_basmala = next(
-            (i for i, l in enumerate(section) if is_basmala(l.strip())), None
-        )
-        body: list[str] = []
-        for i, line in enumerate(section):
-            t = line.strip()
-            if not t:
-                continue
-            if is_page_number(t) or t.startswith('المجلد') or is_basmala(t):
-                continue
-            if re.match(r'^سورة\s+\S+\s*\d', header_probe(t)):
-                continue  # en-tête de section
-            if re.match(r'^سورة\s+\S+$', header_probe(t)):
-                continue  # nom seul
-            if re.fullmatch(r'-?\s*[0-9٠-٩۰-۹]+', norm_digits(t)):
-                continue  # numéro d'ayah isolé « -٣ » / « ٤ »
-            if re.fullmatch(r'\([0-9٠-٩۰-۹]+\)', norm_digits(t)):
-                continue  # renvoi de note isolé « (۱) » (OCR) — pas une définition
-            if is_page_noise(t):
-                continue  # décor de page (fragments « صلى », juz, bas de page)
-            # méta de la sourate (nom alternatif, type, nombre d'ayat) : avant la basmala
-            if first_basmala is not None and i < first_basmala:
-                continue
-            body.append(t)
-
-        # Retirer le bloc de verset en tête (doublon du texte Hafs), puis
-        # découper sur les blocs de verset restants (pages fusionnées).
-        body = _strip_verse_block(body, verse_concat)
-        for page in _split_on_middle_verse(body, verse_concat):
+        body = _filter_page_body(section)
+        # Retire le bloc de verset en tête (doublon du texte Hafs), puis découpe
+        # sur les blocs de verset restants (pages fusionnées, en-tête perdu).
+        body = _strip_verse_block(body, matcher)
+        for page in _split_on_middle_verse(body, matcher):
             _resolve_page(page, output_lines)
 
     return output_lines
@@ -482,6 +691,15 @@ def _add_para_with_notes(p, text: str):
 
 
 # ─── Main ───────────────────────────────────────────────────────────
+# Volumes prédéfinis : numéro → (première sourate, dernière sourate, fichier).
+VOLUMES = {
+    4: (36, 114, 'vol4MTN.rtf'),
+    3: (18, 35, 'vol3MTN.rtf'),
+    2: (6, 17, 'vol2MTN.rtf'),
+    1: (1, 5, 'vol1MTN.txt'),
+}
+
+
 def _upload_html(out_html: Path, surah_no: int, remote: bool) -> None:
     import subprocess
     key = f'quran/tafseer/{surah_no}.html'
@@ -493,29 +711,43 @@ def _upload_html(out_html: Path, surah_no: int, remote: bool) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument('--volume', type=int, choices=sorted(VOLUMES), default=None,
+                    help='volume prédéfini (1..4) : règle --start/--end-surah/--rtf')
+    ap.add_argument('--start', type=int, default=None,
+                    help='première sourate du volume')
+    ap.add_argument('--end-surah', type=int, default=None,
+                    help='dernière sourate du volume')
     ap.add_argument('--surah', type=int, default=None,
-                    help='numéro de sourate unique (36..114)')
+                    help='numéro de sourate unique')
     ap.add_argument('--all', action='store_true',
-                    help='traiter toutes les sourates du RTF (36..114)')
+                    help='traiter toutes les sourates du volume')
     ap.add_argument('--list', action='store_true',
                     help='lister les sourates détectées et quitter')
     ap.add_argument('--json', type=Path, default=DEFAULT_JSON)
-    ap.add_argument('--rtf', type=Path, default=DEFAULT_RTF)
+    ap.add_argument('--rtf', type=Path, default=None,
+                    help='source RTF/TXT (défaut : selon --volume)')
     ap.add_argument('--out', type=Path, default=DEFAULT_OUT)
     ap.add_argument('--upload', action='store_true', help='uploader le HTML vers R2 (bucket geberlms-files)')
     ap.add_argument('--remote', action='store_true', help='uploader vers R2 distant (sinon local)')
     args = ap.parse_args()
 
+    vol = args.volume if args.volume is not None else 4
+    vstart, vend, vfile = VOLUMES[vol]
+    start = args.start if args.start is not None else vstart
+    end_surah = args.end_surah if args.end_surah is not None else vend
+    src = args.rtf if args.rtf is not None else DEFAULT_RTF.parent / vfile
+
     data = json.loads(args.json.read_text(encoding='utf-8'))
     by_no = {s['id']: s for s in data}
-    rtf_text = args.rtf.read_text(encoding='utf-8')
+    names_by_no = {s['id']: s['name'] for s in data}
+    rtf_text = src.read_text(encoding='utf-8')
 
     if args.list:
-        for line_idx, no in find_surah_starts(rtf_text):
+        for line_idx, no in find_surah_starts(rtf_text, start, end_surah, names_by_no):
             print(f'{no}\t{by_no[no]["name"]}\t(ligne {line_idx + 1})')
         return
 
-    blocks = extract_blocks(rtf_text)
+    blocks = extract_blocks(rtf_text, start, end_surah)
     available = sorted(blocks)
 
     if args.all:
@@ -527,7 +759,7 @@ def main() -> None:
 
     for no in targets:
         if no not in blocks:
-            raise SystemExit(f"Sourate {no} absente du RTF (disponibles : {available[0]}..{available[-1]}).")
+            raise SystemExit(f"Sourate {no} absente du volume (disponibles : {available[0]}..{available[-1]}).")
         surah = by_no[no]
         verses = [v['text'] for v in surah['verses']]
         paragraphs = parse_block(blocks[no], verses)

@@ -7,6 +7,9 @@
   import BookOpenIcon from '@lucide/svelte/icons/book-open';
   import type { PageProps } from './$types';
   let { data }: PageProps = $props();
+
+  let editing = $state(false);
+  let markdown = $state('');
 </script>
 
 <svelte:head>
@@ -29,7 +32,10 @@
       <p role="alert">{tError('errors.surah_not_found')}</p>
     {:else}
       {@const s = data.surah}
-      <a href="/quran/tafseer" class="text-sm text-muted-foreground hover:text-foreground">← {t('quran.back')}</a>
+      <div class="flex items-center justify-between gap-2">
+        <a href="/quran/tafseer" class="text-sm text-muted-foreground hover:text-foreground">← {t('quran.back')}</a>
+        <a href={`/quran/#p=${s.startPage}`} class="text-sm text-muted-foreground hover:text-foreground">{t('quran.openMushaf')} →</a>
+      </div>
       <div class="mt-2 flex flex-wrap items-center gap-3">
         <h1 class="font-display text-3xl font-semibold" dir="rtl">{s.nameAr}</h1>
         <span class="text-lg text-muted-foreground">{s.surahNo} · {s.nameEn}</span>
@@ -63,7 +69,21 @@
 
       <!-- Tafseer -->
       <h2 class="mt-6 font-display text-xl font-semibold">{t('quran.tafseer')}</h2>
-      {#if data.tafseerHtmlRaw}
+      {#if editing}
+        <form method="POST" action="?/edit" class="mt-3">
+          <textarea
+            name="markdown"
+            bind:value={markdown}
+            rows={24}
+            dir="rtl"
+            class="w-full rounded-lg border bg-background p-4 text-lg leading-loose"
+          ></textarea>
+          <div class="mt-3 flex items-center gap-2">
+            <Button type="submit">{t('quran.save')}</Button>
+            <Button type="button" variant="ghost" onclick={() => (editing = false)}>{t('quran.cancel')}</Button>
+          </div>
+        </form>
+      {:else if data.tafseerHtmlRaw}
         <iframe
           title={t('quran.tafseer')}
           srcdoc={data.tafseerHtmlRaw}
@@ -73,6 +93,20 @@
         <div class="prose prose-sm mt-3 max-w-none rounded-lg border bg-background p-4">{@html data.tafseerHtml}</div>
       {:else}
         <p class="mt-2 text-muted-foreground">{t('quran.noTafseer')}</p>
+      {/if}
+
+      {#if data.isAdmin && !editing}
+        <div class="mt-3">
+          <Button
+            variant="outline"
+            onclick={() => {
+              markdown = data.markdown ?? '';
+              editing = true;
+            }}
+          >
+            {t('quran.edit')}
+          </Button>
+        </div>
       {/if}
     {/if}
   </main>

@@ -170,7 +170,7 @@ function byId(id) {
 function surahLabel(obj) {
   const name = obj?.sura_name_en ? String(obj.sura_name_en) : "";
   const no = obj?.sura_no ? Number(obj.sura_no) : null;
-  const link = (no >= 36 && no <= 114)
+  const link = (no >= 1 && no <= 114)
     ? ` <a href="/quran/tafseer/${no}" title="Tafseer" style="color:#1a0dab;">Tafsir</a>`
     : "";
   return escapeHtml(name) + link;
@@ -266,6 +266,7 @@ async function main() {
   const dimWrap = byId("dimWrap");
   const dimRange = document.getElementById("dimRange");
   const dimValue = document.getElementById("dimValue");
+  const tafseerLink = document.getElementById("tafseerLink");
 
   let pages;
   let suras;
@@ -330,6 +331,14 @@ async function main() {
 
     const suraNo = currentSuraNoForPage(normalizedPage);
     if (suraNo != null) suraSelect.value = String(suraNo);
+    if (tafseerLink) {
+      if (suraNo != null) {
+        tafseerLink.href = `/quran/tafseer/${suraNo}`;
+        tafseerLink.style.display = "";
+      } else {
+        tafseerLink.style.display = "none";
+      }
+    }
 
     if (mode === "memorize") {
       document.body.classList.add("memorize-mode");

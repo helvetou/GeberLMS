@@ -67,6 +67,78 @@ export async function getQuranTafseerHtml(
   return obj ? await obj.text() : null;
 }
 
+function escapeHtml(s: string): string {
+  return s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function unescapeHtml(s: string): string {
+  return s
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
+}
+
+/** Rendu markdown (paragraphes + notes « (…) » grises) en section tafseer HTML. */
+export function renderTafseerSection(markdown: string): string {
+  const paras = markdown.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  return paras
+    .map((p) => {
+      const escaped = escapeHtml(p);
+      const withNotes = escaped.replace(/\([^()]*\)/g, (m) => `<span class="note">${m}</span>`);
+      return `<p class="t">${withNotes}</p>`;
+    })
+    .join('\n');
+}
+
+/** Régénère l'HTML complet : conserve l'en-tête + la section des versets, remplace
+  * la section tafseer par le markdown édité. */
+export function renderTafseerHtmlFromMarkdown(existingHtml: string, markdown: string): string {
+  const section = renderTafseerSection(markdown);
+  return existingHtml.replace(
+    /<section class="tafseer">[\s\S]*?<\/section>/,
+    `<section class="tafseer">\n${section}\n  </section>`,
+  );
+}
+
+/** Markdown d'édition : lit le markdown R2, sinon le dérive de l'HTML courant. */
+export async function getQuranTafseerMarkdown(
+  r2: R2Bucket | undefined,
+  surah: SurahRow,
+  surahNo: number,
+): Promise<string> {
+  const md = await getQuranTafseer(r2, surah);
+  if (md != null) return md;
+  const html = await getQuranTafseerHtml(r2, surahNo);
+  if (!html) return '';
+  const m = html.match(/<section class="tafseer">([\s\S]*?)<\/section>/);
+  const content = m?.[1];
+  if (!content) return '';
+  return unescapeHtml(
+    content
+      .replaceAll('<p class="t">', '')
+      .replaceAll('</p>', '\n\n')
+      .replaceAll('<span class="note">', '')
+      .replaceAll('</span>', '')
+      .trim(),
+  );
+}
+
+/** Écrit la version HTML dans R2 (`quran/tafseer/<n>.html`). */
+export async function putQuranTafseerHtml(
+  r2: R2Bucket,
+  surahNo: number,
+  html: string,
+): Promise<void> {
+  await r2.put(`quran/tafseer/${surahNo}.html`, html);
+}
+
 /** Écrit le tafseer (markdown) dans R2 — édition admin. */
 export async function updateQuranTafseer(
   db: DB,

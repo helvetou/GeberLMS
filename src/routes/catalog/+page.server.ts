@@ -9,10 +9,10 @@ import { ErrorCodes } from '$lib/domain/errors';
  * Catalogue public (anonyme) — FR-catalogue : cours visibles et marqués publics,
  * avec recherche et filtres (catégorie, niveau, langue) via chaîne de requête.
  */
-export const load: PageServerLoad = async ({ url, platform }) => {
+export const load: PageServerLoad = async ({ locals, url, platform }) => {
   const db = platform?.env?.DB ? createDb(platform.env.DB) : null;
   if (!db) {
-    return { courses: [], categories: [], levels: [], error: ErrorCodes.DB_UNAVAILABLE };
+    return { user: locals.user, courses: [], categories: [], levels: [], error: ErrorCodes.DB_UNAVAILABLE };
   }
 
   const all = await listPublicCatalog(db);
@@ -28,5 +28,5 @@ export const load: PageServerLoad = async ({ url, platform }) => {
   const categories = [...new Set(all.map((c) => c.category).filter(Boolean))].sort();
   const levels = [...new Set(all.map((c) => c.level).filter(Boolean))].sort();
 
-  return { courses, categories, levels, filters };
+  return { user: locals.user, courses, categories, levels, filters };
 };

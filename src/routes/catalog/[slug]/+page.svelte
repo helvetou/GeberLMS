@@ -1,6 +1,7 @@
 <script lang="ts">
   import { useI18n } from '$lib/i18n.svelte';
   import LangSwitch from '$lib/components/layout/lang-switch.svelte';
+  import UserMenu from '$lib/components/layout/user-menu.svelte';
   import * as Card from '$lib/components/ui/card/index.js';
   import * as Accordion from '$lib/components/ui/accordion/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -33,7 +34,11 @@
     <a href="/catalog" class="font-display text-lg font-semibold">{t('brand.name')}</a>
     <div class="flex items-center gap-2">
       <LangSwitch />
-      <Button variant="ghost" href="/login">{t('login.title')}</Button>
+      {#if data.user}
+        <UserMenu user={data.user} />
+      {:else}
+        <Button variant="ghost" href="/login">{t('login.title')}</Button>
+      {/if}
     </div>
   </header>
 
@@ -61,7 +66,14 @@
         </Card.Header>
         <Card.Footer class="justify-between">
           <span class="text-xl font-semibold">{priceLabel(course.priceCents)}</span>
-          <Button href="/login">{t('login.title')}</Button>
+          {#if course.slug === 'quran-warsh'}
+            <div class="flex flex-wrap items-center gap-2">
+              <Button href="/quran">{t('quran.mushaf')}</Button>
+              <Button href="/quran/tafseer">{t('quran.tafseer')}</Button>
+            </div>
+          {:else}
+            <Button href="/login">{t('login.title')}</Button>
+          {/if}
         </Card.Footer>
       </Card.Root>
 

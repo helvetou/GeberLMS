@@ -1,6 +1,7 @@
 <script lang="ts">
   import { useI18n } from '$lib/i18n.svelte';
   import LangSwitch from '$lib/components/layout/lang-switch.svelte';
+  import UserMenu from '$lib/components/layout/user-menu.svelte';
   import CourseCard from '$lib/components/course-card.svelte';
   import EmptyState from '$lib/components/empty-state.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -23,7 +24,11 @@
     <a href="/" class="font-display text-lg font-semibold">{t('brand.name')}</a>
     <div class="flex items-center gap-2">
       <LangSwitch />
-      <Button variant="ghost" href="/login">{t('login.title')}</Button>
+      {#if data.user}
+        <UserMenu user={data.user} />
+      {:else}
+        <Button variant="ghost" href="/login">{t('login.title')}</Button>
+      {/if}
     </div>
   </header>
 

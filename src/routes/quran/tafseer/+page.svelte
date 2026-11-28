@@ -22,7 +22,10 @@
   </header>
 
   <main class="mx-auto w-full max-w-5xl px-4 py-8">
-    <h1 class="font-display text-3xl font-semibold tracking-tight">{t('quran.tafseer')}</h1>
+    <div class="flex items-center justify-between gap-3">
+      <h1 class="font-display text-3xl font-semibold tracking-tight">{t('quran.tafseer')}</h1>
+      <Button href="/quran/tafseer/search" variant="outline">{t('quran.search')}</Button>
+    </div>
 
     {#if data.error}
       <p role="alert" class="mt-4">{tError(data.error)}</p>

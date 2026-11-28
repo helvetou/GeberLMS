@@ -155,9 +155,9 @@ function computeSpread(page) {
 async function loadBundle() {
   const url = getDataUrl();
   const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Failed to load ${url} (${res.status})`);
+  if (!res.ok) throw new Error(`تعذر تحميل ${url} (${res.status})`);
   const data = await res.json();
-  if (!data || !data.pages) throw new Error("Invalid pages.json structure");
+  if (!data || !data.pages) throw new Error("بنية الملف غير صالحة");
   return { pages: data.pages, suras: data.suras || {} };
 }
 
@@ -272,7 +272,7 @@ async function main() {
   let suras;
   let suraList = [];
   try {
-    status.textContent = "Loading…";
+    status.textContent = "جارٍ التحميل…";
     const bundle = await loadBundle();
     pages = bundle.pages;
     suras = bundle.suras;

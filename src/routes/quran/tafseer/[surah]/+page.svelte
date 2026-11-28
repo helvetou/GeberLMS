@@ -41,6 +41,27 @@
         <span class="text-lg text-muted-foreground">{s.surahNo} · {s.nameEn}</span>
       </div>
 
+      <div class="mt-1 flex items-center justify-between gap-2 text-sm">
+        {#if data.prevSurah}
+          <a
+            href={`/quran/tafseer/${data.prevSurah.surahNo}`}
+            class="text-muted-foreground hover:text-foreground"
+            dir="rtl"
+          >← {data.prevSurah.surahNo} {data.prevSurah.nameAr}</a>
+        {:else}
+          <span></span>
+        {/if}
+        {#if data.nextSurah}
+          <a
+            href={`/quran/tafseer/${data.nextSurah.surahNo}`}
+            class="text-muted-foreground hover:text-foreground"
+            dir="rtl"
+          >{data.nextSurah.surahNo} {data.nextSurah.nameAr} →</a>
+        {:else}
+          <span></span>
+        {/if}
+      </div>
+
       <!-- Pages du Mushaf contenant la sourate -->
       <Card.Root class="mt-4">
         <Card.Header>

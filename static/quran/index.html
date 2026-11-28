@@ -233,35 +233,35 @@
   </head>
   <body>
     <div class="topbar">
-      <button id="prevBtn" type="button" aria-label="Previous page" title="Previous">→</button>
-      <button id="nextBtn" type="button" aria-label="Next page" title="Next">←</button>
+      <button id="prevBtn" type="button" aria-label="الصفحة السابقة" title="الصفحة السابقة">→</button>
+      <button id="nextBtn" type="button" aria-label="الصفحة التالية" title="الصفحة التالية">←</button>
       <label>
-        Page
+        صفحة
         <input id="pageInput" inputmode="numeric" pattern="[0-9]*" />
       </label>
-      <button id="prevSuraBtn" type="button" aria-label="Previous surah" title="Previous surah">→|</button>
-      <button id="nextSuraBtn" type="button" aria-label="Next surah" title="Next surah">|←</button>
+      <button id="prevSuraBtn" type="button" aria-label="السورة السابقة" title="السورة السابقة">→|</button>
+      <button id="nextSuraBtn" type="button" aria-label="السورة التالية" title="السورة التالية">|←</button>
       <label>
-        Surah
+        سورة
         <select id="suraSelect"></select>
       </label>
       <label>
-        Mode
+        الوضع
         <select id="modeSelect">
-          <option value="single">Single</option>
-          <option value="spread">Spread</option>
-          <option value="memorize">Memorize</option>
+          <option value="single">صفحة واحدة</option>
+          <option value="spread">صفحتان</option>
+          <option value="memorize">حفظ</option>
         </select>
       </label>
-      <a href="./thumn.html" title="Thumn index (۞ divisions)">Thumn</a>
-      <a id="tafseerLink" href="/quran/tafseer/1" title="Tafseer">Tafsir</a>
+      <a href="./thumn.html" title="فهرس الأثمان (۞)">الأثمان</a>
+      <a id="tafseerLink" href="/quran/tafseer/1" title="التفسير">التفسير</a>
       <label class="font-control" id="fontSizeWrap">
-        Font
+        الخط
         <input id="fontSize" type="range" min="16" max="60" step="1" value="28" />
         <span id="fontSizeValue"></span>
       </label>
       <label class="font-control" id="dimWrap">
-        Gris du reste
+        تعتيم الباقي
         <input id="dimRange" type="range" min="0" max="100" step="1" value="30" />
         <span id="dimValue">30%</span>
       </label>

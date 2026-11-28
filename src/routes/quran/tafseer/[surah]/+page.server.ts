@@ -29,7 +29,9 @@ export const load: PageServerLoad = async ({ locals, params, platform }) => {
   const tafseerHtml = md ? renderMarkdown(md) : null;
   const markdown = await getQuranTafseerMarkdown(platform?.env?.FILES, surah, n);
   const isAdmin = locals.user?.role === 'admin';
-  return { surah, pages, tafseerHtml, tafseerHtmlRaw: htmlVersion, markdown, isAdmin };
+  const prevSurah = n > 1 ? await getQuranSurah(db, n - 1) : null;
+  const nextSurah = n < 114 ? await getQuranSurah(db, n + 1) : null;
+  return { surah, pages, tafseerHtml, tafseerHtmlRaw: htmlVersion, markdown, isAdmin, prevSurah, nextSurah };
 };
 
 export const actions: Actions = {

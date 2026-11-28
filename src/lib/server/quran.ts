@@ -139,6 +139,83 @@ export async function putQuranTafseerHtml(
   await r2.put(`quran/tafseer/${surahNo}.html`, html);
 }
 
+/** Normalisation arabe pour la recherche flexible : retire les diacritiques et
+  * unifie les variantes d'alef/hamza/ya/ta-marbuta. */
+export function normalizeArabic(s: string): string {
+  return s
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '') // tashkeel + alef suscrit + tatweel
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/[ىئ]/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ء/g, '')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface TafseerSearchHit {
+  surahNo: number;
+  nameAr: string;
+  nameEn: string;
+  snippet: string;
+}
+
+function stripTafseerParagraphs(html: string): string[] {
+  const m = html.match(/<section class="tafseer">([\s\S]*?)<\/section>/);
+  const section = m?.[1] ?? html;
+  return section
+    .split(/<\/p>/)
+    .map((p) => p.replace(/<[^>]+>/g, ''))
+    .map((p) =>
+      p
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&amp;', '&'),
+    )
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+function snippetAround(original: string, normalized: string, matchIdx: number): string {
+  if (original.length <= 240) return original;
+  const ratio = normalized.length ? matchIdx / normalized.length : 0;
+  const origIdx = Math.floor(ratio * original.length);
+  const start = Math.max(0, origIdx - 70);
+  const end = Math.min(original.length, origIdx + 170);
+  return (start > 0 ? '…' : '') + original.slice(start, end) + (end < original.length ? '…' : '');
+}
+
+/** Recherche flexible dans le tafseer : une sourate ou toutes (1..114). */
+export async function searchQuranTafseer(
+  r2: R2Bucket,
+  query: string,
+  names: Record<number, { nameAr: string; nameEn: string }>,
+  opts: { surahNo?: number; limit?: number } = {},
+): Promise<TafseerSearchHit[]> {
+  const nq = normalizeArabic(query);
+  if (nq.length < 2) return [];
+
+  const range = opts.surahNo ? [opts.surahNo] : Array.from({ length: 114 }, (_, i) => i + 1);
+  const limit = opts.limit ?? 60;
+  const hits: TafseerSearchHit[] = [];
+
+  for (const no of range) {
+    const html = await getQuranTafseerHtml(r2, no);
+    if (!html) continue;
+    for (const p of stripTafseerParagraphs(html)) {
+      const np = normalizeArabic(p);
+      const idx = np.indexOf(nq);
+      if (idx === -1) continue;
+      const name = names[no] ?? { nameAr: String(no), nameEn: String(no) };
+      hits.push({ surahNo: no, nameAr: name.nameAr, nameEn: name.nameEn, snippet: snippetAround(p, np, idx) });
+      if (hits.length >= limit) return hits;
+    }
+  }
+  return hits;
+}
+
 /** Écrit le tafseer (markdown) dans R2 — édition admin. */
 export async function updateQuranTafseer(
   db: DB,

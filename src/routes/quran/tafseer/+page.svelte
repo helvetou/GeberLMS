@@ -40,7 +40,7 @@
               {s.surahNo}
             </span>
             <span class="min-w-0 flex-1">
-              <span class="block truncate font-medium" dir="rtl">{s.nameAr}</span>
+              <span class="block truncate font-arabic font-medium" dir="rtl">{s.nameAr}</span>
               <span class="block truncate text-xs text-muted-foreground">{s.nameEn}</span>
             </span>
             {#if s.hasTafseer}

@@ -34,10 +34,13 @@
       {@const s = data.surah}
       <div class="flex items-center justify-between gap-2">
         <a href="/quran/tafseer" class="text-sm text-muted-foreground hover:text-foreground">← {t('quran.back')}</a>
-        <a href={`/quran/#p=${s.startPage}`} class="text-sm text-muted-foreground hover:text-foreground">{t('quran.openMushaf')} →</a>
+        <div class="flex items-center gap-3">
+          <a href={`/quran/tafseer/search?surah=${s.surahNo}`} class="text-sm text-muted-foreground hover:text-foreground">{t('quran.search')}</a>
+          <a href={`/quran/#p=${s.startPage}`} class="text-sm text-muted-foreground hover:text-foreground">{t('quran.openMushaf')} →</a>
+        </div>
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-3">
-        <h1 class="font-display text-3xl font-semibold" dir="rtl">{s.nameAr}</h1>
+        <h1 class="font-arabic text-3xl font-semibold" dir="rtl">{s.nameAr}</h1>
         <span class="text-lg text-muted-foreground">{s.surahNo} · {s.nameEn}</span>
       </div>
 

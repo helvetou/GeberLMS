@@ -131,3 +131,10 @@
 		@apply font-sans;
 	}
 }
+
+/* Texte arabe (tafseer, noms de sourates, extraits de recherche). */
+.font-arabic {
+	font-family: 'Noto Naskh Arabic', 'Amiri', serif;
+	font-size: 1.0625rem;
+	line-height: 2;
+}

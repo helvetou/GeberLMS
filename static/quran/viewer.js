@@ -1,4 +1,4 @@
-const DEFAULT_DATA_URL = "out604/pages.json";
+const DEFAULT_DATA_URL = "/quran/out604/pages.json";
 const MAX_PAGE = 604;
 
 function clampPage(p) {

@@ -1,5 +1,5 @@
 import type { Actions, PageServerLoad } from './$types';
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import { createDb } from '$lib/server/db';
 import {
   getQuranSurah,
@@ -16,6 +16,7 @@ import { ErrorCodes } from '$lib/domain/errors';
 
 /** Tafseer d'une sourate + pages du Mushaf (Warsh) qui la contiennent. */
 export const load: PageServerLoad = async ({ locals, params, platform }) => {
+  if (!locals.user) throw redirect(303, '/login');
   const db = platform?.env?.DB ? createDb(platform.env.DB) : null;
   if (!db) return { surah: null, pages: [], tafseerHtml: null, error: ErrorCodes.DB_UNAVAILABLE };
 

@@ -33,7 +33,7 @@
         value={data.q ?? ''}
         dir="rtl"
         placeholder={t('quran.searchPlaceholder')}
-        class="min-w-0 flex-1"
+        class="min-w-0 flex-1 font-arabic"
       />
       <select
         name="surah"
@@ -63,10 +63,10 @@
           >
             <div class="flex items-center gap-2">
               <Badge variant="secondary">{r.surahNo}</Badge>
-              <span class="font-medium" dir="rtl">{r.nameAr}</span>
+              <span class="font-arabic font-medium" dir="rtl">{r.nameAr}</span>
               <span class="text-xs text-muted-foreground">{r.nameEn}</span>
             </div>
-            <p class="mt-2 text-sm leading-relaxed" dir="rtl">{r.snippet}</p>
+            <p class="mt-2 font-arabic" dir="rtl">{r.snippet}</p>
           </a>
         {/each}
       </div>

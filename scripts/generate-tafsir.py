@@ -370,6 +370,10 @@ def _split_on_middle_verse(body: list[str], matcher: tuple[str, set[str]]) -> li
 # Marqueur de numéro d'ayah en tête de ligne (explication) : « ۱۳ - », « 16 - », « -١- »
 VERSE_MARKER = re.compile(r'^-?\s*[0-9٠-٩۰-۹]{1,3}\s*[-–—]')
 
+# Marqueur fusionné « N-M- » : deux numéros de versets collés par l'OCR
+# (ex. « 83-82- » pour les versets 82-83 dont le tafsir est sur la même ligne).
+TWO_NUM_MARKER = re.compile(r'^-?\s*([0-9٠-٩۰-۹]{1,3})\s*[-–—]\s*([0-9٠-٩۰-۹]{1,3})\s*[-–—]')
+
 # Lettres uniques qui sont en réalité des chiffres mal lus par l'OCR (numéro de verset).
 GARBLED_DIGIT_MAP = {'ه': '5', 'V': '5', 'v': '5'}
 
@@ -410,14 +414,17 @@ def _parse_notes(notes_block: list[str]) -> dict[str, str]:
 # numéro en comparant les premiers mots de la ligne aux premiers mots de chaque
 # verset (sous-séquence ordonnée, tolérante aux écarts d'OCR).
 ARABIC_WORD = re.compile(r'[\u0621-\u064A]+')
+# Mot arabe avec signes (diacritiques, alef suscrit, tatweel) — pour repérer les
+# frontières de mots dans le texte brut tout en conservant les positions d'origine.
+ARABIC_WORD_SYMS = re.compile(r'[\u0621-\u064A\u064B-\u065F\u0670\u0640]+')
 
 
-def _word_norm(s: str) -> str:
-    """Normalisation « par mots » (conserve les espaces) : diacritiques/tatweel
-    retirés, alef unifié, ya/waw unifiés, hamza et petit waw/ya supprimés."""
+def _norm_chars(s: str) -> tuple[str, list[int]]:
+    """Normalisation « par mots » (conserve les espaces) avec positions d'origine."""
     import unicodedata
-    out = []
-    for c in s:
+    out: list[str] = []
+    pos: list[int] = []
+    for i, c in enumerate(s):
         if unicodedata.category(c) in ('Mn', 'Me') or c == '\u0640':
             continue
         if c in 'أإآٱا':
@@ -432,7 +439,35 @@ def _word_norm(s: str) -> str:
             out.append(' ')
         else:
             out.append(c)
-    return ''.join(out)
+        pos.append(i)
+    return ''.join(out), pos
+
+
+def _word_norm(s: str) -> str:
+    """Normalisation « par mots » (conserve les espaces) : diacritiques/tatweel
+    retirés, alef unifié, ya/waw unifiés, hamza et petit waw/ya supprimés."""
+    return _norm_chars(s)[0]
+
+
+def _split_at_verse_start(text: str, verse_words: list[str],
+                          min_words: int = 3) -> tuple[str, str] | None:
+    """Si `text` contient en son sein le début du texte Hafs (`min_words` mots,
+    tolérance d'OCR), retourne (avant, après) coupés à cet endroit — sinon None.
+    Utilisé pour séparer deux versets fusionnés sous un même marqueur « N-M- »."""
+    if len(verse_words) < min_words:
+        return None
+    matches = list(ARABIC_WORD_SYMS.finditer(text))
+    if len(matches) < min_words:
+        return None
+    words = [_word_norm(m.group()) for m in matches]
+    positions = [m.start() for m in matches]
+    for i in range(len(words) - min_words + 1):
+        if all(_word_sim(words[i + j], verse_words[j]) >= 0.82 for j in range(min_words)):
+            before = text[:positions[i]].rstrip()
+            after = text[positions[i]:].lstrip()
+            if before and after:
+                return before, after
+    return None
 
 
 def _line_words(s: str) -> list[str]:
@@ -542,6 +577,7 @@ def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str]
     récupérer que les versets du « trou » courant (borné par le prochain marqueur
     explicite via `explicit_sorted`)."""
     cur: str | None = None
+    pending_split: int | None = None  # verset à séparer d'un marqueur fusionné « N-M- »
     for para in explanation:
         out = norm_digits(para)
         def repl(m):
@@ -550,6 +586,36 @@ def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str]
         out = INLINE_NOTE.sub(repl, out).strip()
         if not out:
             continue
+        # marqueur fusionné « N-M- » : deux versets adjacents collés par l'OCR
+        m2 = TWO_NUM_MARKER.match(out)
+        if m2:
+            a = int(m2.group(1))
+            b = int(m2.group(2))
+            lo, hi = min(a, b), max(a, b)
+            if hi == lo + 1:  # fusion réelle de deux versets adjacents
+                text = _strip_leading_junk(out[m2.end():])
+                vw = verse_index[hi - 1][1] if verse_index and hi - 1 < len(verse_index) else []
+                # le début du verset hi peut être sur la même ligne que le marqueur
+                parts = _split_at_verse_start(text, vw, 3) if vw else None
+                if parts is not None:
+                    before, after = parts
+                    if cur:
+                        output_lines.append(cur)
+                    cur = f'{lo} - {before}' if before else f'{lo} -'
+                    output_lines.append(cur)
+                    cur = f'{hi} - {after}'
+                    if state is not None:
+                        state[0] = hi
+                    pending_split = None
+                else:
+                    if cur:
+                        output_lines.append(cur)
+                    cur = f'{lo} - {text}' if text else f'{lo} -'
+                    if state is not None:
+                        state[0] = lo
+                    pending_split = hi
+                continue
+            # sinon (plage « 124-126 », bruit…) : traiter comme un marqueur simple
         # début de verset : « N - », « N- », « -N »
         m = VERSE_MARKER.match(out)
         if m:
@@ -560,6 +626,7 @@ def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str]
             cur = out
             if state is not None:
                 state[0] = num
+            pending_split = None
             continue
         min_no = (state[0] + 1) if state is not None else None
         max_no = None
@@ -575,16 +642,36 @@ def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str]
             cur = f'{vn} - {_strip_leading_junk(out)}' if vn else out
             if vn and state is not None:
                 state[0] = vn
+            pending_split = None
             continue
+        # séparer un verset fusionné : le début du texte Hafs du verset `hi`
+        # apparaît au sein d'une ligne de continuation
+        if pending_split is not None and verse_index is not None:
+            vw = verse_index[pending_split - 1][1] if pending_split - 1 < len(verse_index) else []
+            if vw:
+                parts = _split_at_verse_start(out, vw, 3)
+                if parts is not None:
+                    before, after = parts
+                    if cur:
+                        cur = cur + ' ' + before
+                    else:
+                        cur = before
+                    output_lines.append(cur)
+                    cur = f'{pending_split} - {after}'
+                    if state is not None:
+                        state[0] = pending_split
+                    pending_split = None
+                    continue
         # sans marqueur : peut-être un début de verset dont le numéro est perdu
-        # (seuil plus strict pour ne pas découper une simple citation interne)
-        vn = _leading_verse_number(out, verse_index, min_no, 3, max_no) if verse_index else None
+        # (le bornage au « trou » courant évite de mal étiqueter une citation interne)
+        vn = _leading_verse_number(out, verse_index, min_no, 2, max_no) if verse_index else None
         if vn is not None:
             if cur:
                 output_lines.append(cur)
             cur = f'{vn} - {_strip_leading_junk(out)}'
             if state is not None:
                 state[0] = vn
+            pending_split = None
             continue
         cur = out if cur is None else cur + ' ' + out
     if cur:

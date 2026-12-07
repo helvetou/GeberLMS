@@ -73,6 +73,17 @@ In Cloudflare Pages, use as "Deploy command":
 `npm run deploy` (or set "Build command" = `npm run build` before the
 deploy command).
 
+## Sources de vérité (source of truth)
+
+> **Règle** : la seule source faisant foi pour le **tafsir** (114 sourates) est
+> `input/forcastedcourses/qurandb/tafseerinput/` —
+> `vol1MTN.txt`, `vol2MTN.rtf`, `vol3MTN.rtf`, `vol4MTN.rtf` (texte du tafsir)
+> + `quran_hafs_alignedwithTafseer.json` (versets Hafs de référence).
+> Le texte est « **الميسر في التفسير المختصر** » (اختصار تفسير النسفي) : c'est un
+> *تفسير مختصر* qui ne commente pas chaque verset (certains versets sont volontairement
+> sautés). Toute autre copie (`output/tafsir/`, R2) est **dérivée**, jamais source de vérité.
+> Vérification des « trous » (versets sans tafsir) : `python3 scripts/check-tafsir-holes.py`.
+
 ## Structure
 
 ```

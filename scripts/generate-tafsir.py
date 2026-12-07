@@ -316,7 +316,7 @@ def _strip_verse_block(body: list[str], matcher: tuple[str, set[str]]) -> list[s
         n = normalize_verse(line)
         if not n:
             break  # ligne sans lettres arabes → pas un verset
-        if _verse_contains(n, matcher, threshold=0.78):
+        if _verse_contains(n, matcher, threshold=0.95):
             matched += 1
         else:
             break

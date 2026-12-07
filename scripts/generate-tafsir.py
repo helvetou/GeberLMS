@@ -19,6 +19,7 @@ Le Google Doc généré depuis le .docx est la source de vérité : corriger le
 Google Doc, puis relancer ce script (ou ré-exporter) pour régénérer l'HTML.
 """
 import argparse
+import bisect
 import difflib
 import json
 import re
@@ -403,10 +404,143 @@ def _parse_notes(notes_block: list[str]) -> dict[str, str]:
     return notes
 
 
-def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str]) -> None:
+# ─── Récupération du numéro de verset (marqueur perdu par l'OCR) ───────────
+# Quand le marqueur « N - » d'un verset est perdu ou dégradé par l'OCR, le tafsir
+# commence quand même par citer le début du texte Hafs du verset. On retrouve le
+# numéro en comparant les premiers mots de la ligne aux premiers mots de chaque
+# verset (sous-séquence ordonnée, tolérante aux écarts d'OCR).
+ARABIC_WORD = re.compile(r'[\u0621-\u064A]+')
+
+
+def _word_norm(s: str) -> str:
+    """Normalisation « par mots » (conserve les espaces) : diacritiques/tatweel
+    retirés, alef unifié, ya/waw unifiés, hamza et petit waw/ya supprimés."""
+    import unicodedata
+    out = []
+    for c in s:
+        if unicodedata.category(c) in ('Mn', 'Me') or c == '\u0640':
+            continue
+        if c in 'أإآٱا':
+            out.append('ا')
+        elif c in 'ىي':
+            out.append('ي')
+        elif c in 'ءئؤ':
+            continue
+        elif c in 'ۥۦ':
+            continue
+        elif c in '،؛':
+            out.append(' ')
+        else:
+            out.append(c)
+    return ''.join(out)
+
+
+def _line_words(s: str) -> list[str]:
+    return ARABIC_WORD.findall(_word_norm(s))
+
+
+def _word_sim(a: str, b: str) -> float:
+    if a == b:
+        return 1.0
+    if abs(len(a) - len(b)) > 2:
+        return 0.0  # trop différents en longueur : pas un simple écart d'OCR
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def _subseq_matches(w: list[str], v: list[str]) -> int:
+    """Nombre de mots de `w` retrouvés dans `v`, en ordre (sous-séquence)."""
+    vi = 0
+    matched = 0
+    for wi in w:
+        for j in range(vi, len(v)):
+            if _word_sim(wi, v[j]) >= 0.82:
+                matched += 1
+                vi = j + 1
+                break
+    return matched
+
+
+def _make_verse_index(verses) -> list[tuple[int, list[str]]]:
+    """Liste (numéro, mots normalisés) de chaque verset, pour le scan du préfixe."""
+    return [(i + 1, _line_words(v)) for i, v in enumerate(verses)]
+
+
+def _prefix_len(w: list[str], vw: list[str]) -> int:
+    """Longueur du préfixe contigu où w[i] ≈ vw[i] (1er mot plus tolérant pour
+    absorber un début dégradé par l'OCR : « يتأيها » pour « يأيها »)."""
+    n = 0
+    for i in range(min(len(w), len(vw))):
+        thr = 0.70 if i == 0 else 0.85
+        if _word_sim(w[i], vw[i]) >= thr:
+            n += 1
+        else:
+            break
+    return n
+
+
+def _leading_verse_number(line: str, verse_index: list[tuple[int, list[str]]],
+                         min_no: int | None = None, min_prefix: int = 2,
+                         max_no: int | None = None) -> int | None:
+    """Si `line` commence par le début du texte Hafs du verset N, retourne N.
+
+    Le 1er mot ancre le verset (tolérance d'OCR 0.70, donc « والذين »≈« الذين »
+    reste possible mais départagé par l'égalité exacte) ; les mots suivants doivent
+    coller fortement. L'insertion de mots d'explication au milieu de la citation
+    est tolérée via la sous-séquence ordonnée. `min_no`/`max_no` bornent le verset
+    au « trou » courant (entre le dernier marqueur émis et le prochain marqueur
+    explicite). `min_prefix` relève le seuil de préfixe contigu exigé (2 pour
+    « - texte », 3 sinon)."""
+    w = _line_words(line)
+    if len(w) < 2:
+        return None
+    candidates = [w]
+    if len(w[0]) == 1 and w[0] in 'هوج':
+        candidates.append(w[1:])
+    best = None
+    best_key = None
+    for cand in candidates:
+        if len(cand) < 2:
+            continue
+        for idx, vw in verse_index:
+            if not vw:
+                continue
+            if min_no is not None and idx < min_no:
+                continue
+            if max_no is not None and idx >= max_no:
+                continue
+            # porte rapide : le 1er mot doit ressembler au 1er mot du verset
+            if _word_sim(cand[0], vw[0]) < 0.70:
+                continue
+            p = _prefix_len(cand, vw)
+            if p < min_prefix:
+                continue
+            score = p * 2.0 + _subseq_matches(cand[p:], vw[p:])
+            # départage : égalité exacte du 1er mot, puis score, puis numéro croissant
+            key = (cand[0] == vw[0], round(score, 2), -idx)
+            if best_key is None or key > best_key:
+                best_key = key
+                best = idx
+    return best
+
+
+def _strip_leading_junk(s: str) -> str:
+    """Retire le marqueur dégradé en tête d'une ligne de tafsir récupérée :
+    chiffre isolé (« ه »=٥), numéro (« 55 », « 1044 »), tirets et rubʿ « ۞ »."""
+    s = norm_digits(s).strip()
+    s = re.sub(r'^[هوجج]\s+', '', s)          # chiffre arabe mal lu en tête
+    s = re.sub(r'^[\s\-–—0-9]+\s*', '', s)   # numéro + tirets résiduels
+    s = re.sub(r'^۞\s*', '', s)               # marqueur de rubʿ résiduel
+    return s.strip()
+
+
+def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str],
+          verse_index: list[tuple[int, list[str]]] | None = None, state: list[int] | None = None,
+          explicit_sorted: list[int] | None = None) -> None:
     """Émet les paragraphes d'explication : notes résolues inline, et lignes
     jointes en paragraphes compacts (une nouvelle ligne seulement au début d'un
-    nouveau verset)."""
+    nouveau verset). `state[0]` suit le dernier numéro de verset émis pour ne
+    récupérer que les versets du « trou » courant (borné par le prochain marqueur
+    explicite via `explicit_sorted`)."""
     cur: str | None = None
     for para in explanation:
         out = norm_digits(para)
@@ -416,18 +550,51 @@ def _emit(explanation: list[str], notes: dict[str, str], output_lines: list[str]
         out = INLINE_NOTE.sub(repl, out).strip()
         if not out:
             continue
-        # début de verset : « N - », « N- », « -N », ou « - texte » (numéro perdu)
-        if VERSE_MARKER.match(out) or re.match(r'^[-–—]\s', out):
+        # début de verset : « N - », « N- », « -N »
+        m = VERSE_MARKER.match(out)
+        if m:
+            digs = re.findall(r'\d+', m.group(0))
+            num = int(digs[0]) if digs else 0
             if cur:
                 output_lines.append(cur)
             cur = out
-        else:
-            cur = out if cur is None else cur + ' ' + out
+            if state is not None:
+                state[0] = num
+            continue
+        min_no = (state[0] + 1) if state is not None else None
+        max_no = None
+        if explicit_sorted is not None and min_no is not None:
+            i = bisect.bisect_right(explicit_sorted, state[0])
+            if i < len(explicit_sorted):
+                max_no = explicit_sorted[i]  # prochain marqueur explicite (borne haute exclue)
+        # « - texte » (numéro perdu) : début de verset certain — seuil plus bas
+        if re.match(r'^[-–—]\s', out):
+            if cur:
+                output_lines.append(cur)
+            vn = _leading_verse_number(out, verse_index, min_no, 2, max_no) if verse_index else None
+            cur = f'{vn} - {_strip_leading_junk(out)}' if vn else out
+            if vn and state is not None:
+                state[0] = vn
+            continue
+        # sans marqueur : peut-être un début de verset dont le numéro est perdu
+        # (seuil plus strict pour ne pas découper une simple citation interne)
+        vn = _leading_verse_number(out, verse_index, min_no, 3, max_no) if verse_index else None
+        if vn is not None:
+            if cur:
+                output_lines.append(cur)
+            cur = f'{vn} - {_strip_leading_junk(out)}'
+            if state is not None:
+                state[0] = vn
+            continue
+        cur = out if cur is None else cur + ' ' + out
     if cur:
         output_lines.append(cur)
 
 
-def _resolve_page(page: list[str], output_lines: list[str]) -> None:
+def _resolve_page(page: list[str], output_lines: list[str],
+                  verse_index: list[tuple[int, list[str]]] | None = None,
+                  state: list[int] | None = None,
+                  explicit_sorted: list[int] | None = None) -> None:
     """Résout les notes de bas de page d'une « page » : l'explication précède le
     bloc de notes (première ligne commençant par (n)). Si un marqueur d'ayah
     « N - » apparaît dans le bloc de notes, c'est le signe d'une page fusionnée
@@ -451,12 +618,12 @@ def _resolve_page(page: list[str], output_lines: list[str]) -> None:
 
     if first_marker is None:
         notes = _parse_notes(notes_block)
-        _emit(explanation, notes, output_lines)
+        _emit(explanation, notes, output_lines, verse_index, state, explicit_sorted)
     else:
         notes = _parse_notes(notes_block[:first_marker])
-        _emit(explanation, notes, output_lines)
+        _emit(explanation, notes, output_lines, verse_index, state, explicit_sorted)
         # Le reste (marqueur + explication + notes) est une page à part entière.
-        _resolve_page(notes_block[first_marker:], output_lines)
+        _resolve_page(notes_block[first_marker:], output_lines, verse_index, state, explicit_sorted)
 
 
 def _filter_page_body(page: list[str]) -> list[str]:
@@ -522,6 +689,14 @@ def parse_block(block: list[str], verses: list[str]) -> list[str]:
     """
     verse_concat = ''.join(normalize_verse(v) for v in verses)
     matcher = _verse_matcher(verse_concat)
+    verse_index = _make_verse_index(verses)
+    # Marqueurs explicites du bloc (bornes hautes des « trous » à compléter).
+    explicit_sorted = sorted({
+        int(re.findall(r'\d+', m.group(0))[0])
+        for line in block
+        if (m := VERSE_MARKER.match(norm_digits(line.strip())))
+        and re.findall(r'\d+', m.group(0))
+    })
 
     # Découpe en sections sur les en-têtes de page « سورة <nom> X-Y »
     sections: list[list[str]] = []
@@ -535,6 +710,7 @@ def parse_block(block: list[str], verses: list[str]) -> list[str]:
         sections.append(current)
 
     output_lines: list[str] = []
+    state: list[int] = [0]  # dernier numéro de verset émis (contrainte d'ordre)
 
     for section in sections:
         body = _filter_page_body(section)
@@ -542,7 +718,7 @@ def parse_block(block: list[str], verses: list[str]) -> list[str]:
         # sur les blocs de verset restants (pages fusionnées, en-tête perdu).
         body = _strip_verse_block(body, matcher)
         for page in _split_on_middle_verse(body, matcher):
-            _resolve_page(page, output_lines)
+            _resolve_page(page, output_lines, verse_index, state, explicit_sorted)
 
     return output_lines
 
